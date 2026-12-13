@@ -169,11 +169,18 @@ const BUTTONS: &[(&str, u32)] = &[
     ("DpadLeft", LEFT),
     ("DpadRight", RIGHT),
 ];
-/// Triggers, movement, look and the two aircraft pitch directions.
-const AXES: [&str; 12] = [
+/// Triggers, movement, look, the two aircraft pitch directions, and the
+/// optional aircraft throttle, roll and fire keys ([`FLIGHT_THROTTLE`] on).
+const AXES: [&str; 17] = [
     "LT", "RT", "MoveLeft", "MoveRight", "MoveDown", "MoveUp", "LookLeft", "LookRight", "LookDown", "LookUp",
     "AircraftPitchForward", "AircraftPitchBack",
+    "AircraftThrottleUp", "AircraftThrottleDown", "AircraftRollLeft", "AircraftRollRight", "AircraftFire",
 ];
+/// The first of the optional flight axes: throttle up and down, roll left
+/// and right, then fire. Unbound by default, so piloting keeps W/S throttle.
+const FLIGHT_THROTTLE: usize = 12;
+const FLIGHT_ROLL: usize = 14;
+const FLIGHT_FIRE: usize = 16;
 
 /// The wheel as two pseudo virtual keys (0x0E and 0x0F are unassigned).
 const WHEEL_UP: u8 = 0x0E;
@@ -414,6 +421,11 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
     ControlMeta { key: "AircraftYawRight", aliases: &["aircraft_yaw_right", "YawRight"], label: "Aircraft Yaw Right (B)", about: "Yaw right in aircraft when KeyboardDriving=1 (default E; Delete disables).", default_text: "E" },
     ControlMeta { key: "AircraftPitchForward", aliases: &[], label: "Aircraft Pitch Forward", about: "Lower the nose. Bind both pitch directions to use forward/back for throttle.", default_text: "Shift" },
     ControlMeta { key: "AircraftPitchBack", aliases: &[], label: "Aircraft Pitch Back", about: "Raise the nose. Clear either pitch direction to restore forward/back for pitch.", default_text: "Ctrl" },
+    ControlMeta { key: "AircraftThrottleUp", aliases: &[], label: "Aircraft Throttle / Ascend", about: "Optional. With both throttle keys bound, they replace the triggers while piloting (RT), and forward/back pitch.", default_text: "none" },
+    ControlMeta { key: "AircraftThrottleDown", aliases: &[], label: "Aircraft Brake / Descend", about: "Optional. With both throttle keys bound, they replace the triggers while piloting (LT), and forward/back pitch.", default_text: "none" },
+    ControlMeta { key: "AircraftRollLeft", aliases: &[], label: "Aircraft Roll Left", about: "Optional roll keys while piloting, besides strafe left. Bind both directions.", default_text: "none" },
+    ControlMeta { key: "AircraftRollRight", aliases: &[], label: "Aircraft Roll Right", about: "Optional roll keys while piloting, besides strafe right. Bind both directions.", default_text: "none" },
+    ControlMeta { key: "AircraftFire", aliases: &[], label: "Aircraft Fire (RB)", about: "Optional key that fires aircraft weapons while piloting, e.g. Mouse1.", default_text: "none" },
     ControlMeta { key: "AircraftGear", aliases: &["aircraft_gear", "LandingGear"], label: "Aircraft Landing Gear (LS)", about: "Toggle landing gear while piloting. This key takes priority over Quick Throw.", default_text: "G" },
     ControlMeta { key: "Headlights", aliases: &["headlights"], label: "Vehicle Headlights (Native)", about: "Native PC headlights toggle in cars without ducking (requires NativeActions=1).", default_text: "H" },
     ControlMeta { key: "QuickThrow", aliases: &["quick_throw"], label: "Quick Throw / Detonate", about: "Native PC quick-throw while aiming and detonate explosives (requires NativeActions=1).", default_text: "G" },
@@ -456,6 +468,11 @@ AircraftYawRight = E
 AircraftPitchForward = Shift
 AircraftPitchBack = Ctrl
 AircraftGear = G
+AircraftThrottleUp = none
+AircraftThrottleDown = none
+AircraftRollLeft = none
+AircraftRollRight = none
+AircraftFire = none
 Focus = CapsLock, Mouse4
 RightStickMouse = Alt
 MoveUp = W
@@ -563,6 +580,12 @@ struct Bindings {
 #[derive(Default)]
 struct FlightControls {
     pitch: [Vec<u8>; 2],
+    /// Up and down: the triggers while piloting, both or neither.
+    throttle: [Vec<u8>; 2],
+    /// Left and right, besides the move keys; both or neither.
+    roll: [Vec<u8>; 2],
+    /// RB, the aircraft's weapons.
+    fire: Vec<u8>,
     gear: u8,
     consumed: Vec<u8>,
 }
@@ -588,6 +611,40 @@ impl FlightControls {
         {
             flight.gear = b.aircraft_gear;
         }
+        // Throttle, roll and fire take their keys from every other action
+        // while piloting, as pitch and gear do; each key goes to the first.
+        let mut claimed: Vec<u8> = vec![flight.gear];
+        let mut take = |indices: std::ops::Range<usize>| -> Vec<Vec<u8>> {
+            indices
+                .map(|index| {
+                    let mut keys = Vec::new();
+                    for &vk in &b.axes[index] {
+                        let reserved = matches!(vk, 0x74..=0x79 | 0xDB | 0xDD)
+                            || [b.aircraft_yaw_left, b.aircraft_yaw_right, b.right_stick_mouse]
+                                .into_iter()
+                                .any(|other| overlaps(vk, other))
+                            || claimed.iter().any(|&other| other != 0 && overlaps(vk, other));
+                        if !reserved {
+                            keys.push(vk);
+                            claimed.push(vk);
+                        }
+                    }
+                    keys
+                })
+                .collect()
+        };
+        let both = |mut pair: Vec<Vec<u8>>| -> [Vec<u8>; 2] {
+            if pair.iter().any(Vec::is_empty) {
+                return Default::default();
+            }
+            let second = pair.pop().unwrap_or_default();
+            [pair.pop().unwrap_or_default(), second]
+        };
+        flight.throttle = both(take(FLIGHT_THROTTLE..FLIGHT_THROTTLE + 2));
+        flight.roll = both(take(FLIGHT_ROLL..FLIGHT_ROLL + 2));
+        flight.fire = take(FLIGHT_FIRE..FLIGHT_FIRE + 1).pop().unwrap_or_default();
+        let flight_keys: Vec<u8> =
+            flight.throttle.iter().chain(&flight.roll).flatten().chain(&flight.fire).copied().collect();
         for (direction, keys) in flight.pitch.iter_mut().enumerate() {
             for &vk in &b.axes[10 + direction] {
                 // Stock Shift/A and Ctrl/LS yield only the side used for pitch.
@@ -596,6 +653,7 @@ impl FlightControls {
                         && !(bit == LEFT_STICK && overlaps(vk, 0x11) && flight.gear != 0)
                 });
                 if !conflicts && !occupied(vk) && !overlaps(vk, flight.gear)
+                    && !flight_keys.iter().any(|&other| overlaps(vk, other))
                     && !b.axes[11 - direction].iter().any(|&other| overlaps(vk, other))
                 {
                     keys.push(vk);
@@ -612,6 +670,9 @@ impl FlightControls {
         }
         if flight.gear != 0 {
             flight.consumed.extend(key_sides(flight.gear));
+        }
+        for &vk in &flight_keys {
+            flight.consumed.extend(key_sides(vk));
         }
         flight
     }
@@ -796,7 +857,7 @@ fn upsert_ini_key(text: &str, key_name: &str, aliases: &[&str], value: &str) -> 
         out_lines.push(format!("{key_name} = {value}"));
         // F10 shows both defaults for files predating pitch controls. Keep
         // the other displayed key when writing the first explicit direction.
-        if let Some(direction) = AXES[10..].iter().position(|key| key.eq_ignore_ascii_case(key_name)) {
+        if let Some(direction) = AXES[10..12].iter().position(|key| key.eq_ignore_ascii_case(key_name)) {
             let counterpart = AXES[11 - direction];
             if !out_lines.iter().any(|line| {
                 line.split_once('=').is_some_and(|(lhs, _)| lhs.trim().eq_ignore_ascii_case(counterpart))
@@ -2082,9 +2143,16 @@ fn eval_pad(
     };
     let lt_base = trigger(0);
     let rt_base = trigger(1);
-    let move_left = axis_any(&b.axes[2], &[]);
-    let move_right = axis_any(&b.axes[3], &[]);
     let axis = |vks: &[u8]| f32::from(u8::from(vks.iter().copied().any(&held)));
+    // Yaw keys bound to strafe (A/D) turn the aircraft and do not roll it;
+    // roll keys, when bound, roll it too.
+    let move_skip: &[u8] = if piloting { &yaw_skip } else { &[] };
+    let mut move_left = axis_any(&b.axes[2], move_skip);
+    let mut move_right = axis_any(&b.axes[3], move_skip);
+    if flying && !b.flight.roll[0].is_empty() {
+        move_left = move_left.max(axis(&b.flight.roll[0]));
+        move_right = move_right.max(axis(&b.flight.roll[1]));
+    }
     let move_down = axis(&b.axes[4]);
     let move_up = axis(&b.axes[5]);
     let look_left = axis_any(&b.axes[6], &[]);
@@ -2106,10 +2174,22 @@ fn eval_pad(
     let mut left_y = move_up - move_down;
 
     if flying {
+        // Throttle keys own the triggers; forward/back then pitch unless
+        // dedicated pitch keys do.
+        let own_throttle = !b.flight.throttle[0].is_empty();
+        if own_throttle {
+            right_trigger = axis(&b.flight.throttle[0]);
+            left_trigger = axis(&b.flight.throttle[1]);
+        }
         if !b.flight.pitch[0].is_empty() {
-            right_trigger = right_trigger.max(move_up);
-            left_trigger = left_trigger.max(move_down);
+            if !own_throttle {
+                right_trigger = right_trigger.max(move_up);
+                left_trigger = left_trigger.max(move_down);
+            }
             left_y = axis(&b.flight.pitch[0]) - axis(&b.flight.pitch[1]);
+        }
+        if !b.flight.fire.is_empty() && axis(&b.flight.fire) > 0.0 {
+            buttons |= RIGHT_SHOULDER;
         }
         if b.flight.gear != 0 && held(b.flight.gear) {
             buttons |= LEFT_STICK;
@@ -4005,6 +4085,43 @@ mod tests {
             b, |vk| key_held(&keys, vk), &keys, seat, false, false, ui, PadState::default(),
             0, [0.0; 2], GameplayControls::default(),
         )
+    }
+
+    #[test]
+    fn fortnite_preset_flies_like_its_helicopter() {
+        let b = parse(include_str!("../../../../../presets/bindings-fortnite.ini")).unwrap();
+        let fly = |vks: &[u8]| flight_pad(&b, vks, Seat::AircraftPilot, UiMode::None);
+        let pad = |vks: &[u8]| {
+            let p = fly(vks);
+            (p.right_trigger, p.left_trigger, p.left_x, p.left_y, p.buttons)
+        };
+        // (RT, LT, roll, pitch, buttons)
+        assert_eq!(pad(b" "), (1.0, 0.0, 0.0, 0.0, 0), "Space is throttle, not X");
+        assert_eq!(pad(&[0xA2]), (0.0, 1.0, 0.0, 0.0, 0), "Ctrl is brake, not LS");
+        assert_eq!(pad(b"W"), (0.0, 0.0, 0.0, 1.0, 0), "W tilts forward, not throttle");
+        assert_eq!(pad(b"S"), (0.0, 0.0, 0.0, -1.0, 0));
+        assert_eq!(pad(b"A"), (0.0, 0.0, 0.0, 0.0, X), "A yaws and does not roll");
+        assert_eq!(pad(b"D"), (0.0, 0.0, 0.0, 0.0, B));
+        assert_eq!(pad(b"Q"), (0.0, 0.0, -1.0, 0.0, 0), "Q rolls, not RB");
+        assert_eq!(pad(b"E"), (0.0, 0.0, 1.0, 0.0, 0), "E rolls, not exit");
+        assert_eq!(pad(&[1]), (0.0, 0.0, 0.0, 0.0, RIGHT_SHOULDER), "Mouse1 fires, not throttle");
+        assert_eq!(pad(&[2]), (0.0, 0.0, 0.0, 0.0, 0), "Mouse2 no longer brakes");
+        assert_eq!(fly(b"F").buttons & Y, Y, "F leaves the aircraft");
+        assert_eq!(fly(b"G").buttons, LEFT_STICK, "G is the landing gear");
+        // On foot nothing changes: Space jumps, A strafes, Mouse1 shoots.
+        let walk = |vks: &[u8]| flight_pad(&b, vks, Seat::None, UiMode::None);
+        assert_eq!(walk(b" ").buttons & X, X);
+        assert_eq!(walk(b"A").left_x, -1.0);
+        assert_eq!(walk(&[1]).right_trigger, 1.0);
+    }
+
+    #[test]
+    fn a_lone_throttle_or_roll_direction_leaves_the_triggers_and_stick_alone() {
+        let b = parse(&format!("{DEFAULT_BINDINGS_INI}AircraftThrottleUp = Space\nAircraftRollLeft = Z\n")).unwrap();
+        let fly = |vks: &[u8]| flight_pad(&b, vks, Seat::AircraftPilot, UiMode::None);
+        assert_eq!(fly(b"W").right_trigger, 1.0, "W keeps throttle without a throttle-down key");
+        assert_eq!(fly(b" ").right_trigger, 0.0);
+        assert_eq!(fly(b"Z").left_x, 0.0);
     }
 
     #[test]

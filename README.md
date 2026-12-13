@@ -130,7 +130,7 @@ Keep your current controller scheme. With the default keyboard bindings, use **S
 
 Use the top row of number keys. Release the number to keep that pressure, then release **U** or **O** to let go of the trigger. You can hold both triggers at different levels. For example, to steady engine RPM, hold **Alt + O**, tap **9** or **0** until the gauge is in range, then keep holding **Alt + O**. Existing key assignments take priority. In detected two-trigger minigames, the mouse buttons also raise pressure gradually while held and lower it on release.
 
-**Aircraft** — With keyboard driving enabled, pilots use **W/S** for throttle, **Shift/Ctrl** for pitch, **Q/E** for yaw and **G** for landing gear. Throttle follows the forward and back bindings. Choose two non-conflicting pitch keys under **Vehicles & Aircraft** to keep those keys on throttle. If either direction has no usable key, forward and back control pitch instead.
+**Aircraft** — With keyboard driving enabled, pilots use **W/S** for throttle, **Shift/Ctrl** for pitch, **Q/E** for yaw and **G** for landing gear. Throttle follows the forward and back bindings. Choose two non-conflicting pitch keys under **Vehicles & Aircraft** to keep those keys on throttle. If either direction has no usable key, forward and back control pitch instead. Optional settings add more flight keys while piloting: **AircraftThrottleUp** and **AircraftThrottleDown** replace the trigger bindings for throttle (bind both), **AircraftRollLeft** and **AircraftRollRight** roll alongside strafe (bind both), and **AircraftFire** fires the aircraft's weapons. Yaw keys can be the strafe keys: **A** and **D** then turn without rolling. Each of these keys does nothing else while you pilot.
 
 **Fortnite-style controls** — `presets/bindings-fortnite.ini` in the source tree is a full `bindings.ini` with a Fortnite PC layout. Copy it over your `bindings.ini`; the game reloads it while you play. It changes these keys from the defaults:
 
@@ -142,7 +142,7 @@ Use the top row of number keys. Release the number to keep that pressure, then r
 | Map / camera (View) | **V** | **M** |
 | Look behind (RS) | **C**, **Mouse3** | **C** |
 
-While piloting, **E** yaws right, so use **F** to leave an aircraft.
+Piloting works like Fortnite's helicopter: **W/S** tilt forward and back, **A/D** turn, **Space** climbs or throttles, **Ctrl** descends or brakes, **Q/E** roll, **left-click** fires and **G** toggles landing gear. **E** rolls while you pilot, so use **F** to leave an aircraft.
 
 **Key-cap prompts follow your bindings** — When you save `bindings.ini` or change a key in **F10 → Controls**, prompts show the new keys from the next time the game loads its prompt icons, such as after a loading screen. Prompts already on screen keep the old keys until then.
 
