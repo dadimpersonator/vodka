@@ -167,6 +167,9 @@ fn warn_once(warning: Warning) {
 struct Drawn {
     original: Box<[u8]>,
     style: Style,
+    /// The key generation it names ([`super::keys_generation`]); only key
+    /// caps name keys.
+    generation: u64,
     redrawn: &'static [u8],
 }
 
@@ -177,6 +180,11 @@ struct Stored {
     tag: String,
     address: usize,
     len: usize,
+    /// The title's own movie, kept so the copies can be drawn again when
+    /// the bindings change.
+    original: &'static [u8],
+    /// The key generation the copies were drawn under.
+    generation: u64,
     served: Vec<(Option<Style>, &'static [u8])>,
 }
 
@@ -185,16 +193,19 @@ struct Stored {
 struct Combined {
     original: Box<[u8]>,
     base: Option<Style>,
+    generation: u64,
     movie: &'static [u8],
 }
 
 /// The redrawn movies, one per distinct original and style; icon movies
 /// that could not be redrawn in a style; and where the store keeps each
 /// original. A redrawn movie is never freed: the title may read it for as
-/// long as it runs.
+/// long as it runs. Entries of an older key generation are dropped from
+/// these lists (not freed) once the bindings change, so a rebinding never
+/// fills them up.
 struct Kept {
     drawn: Vec<Drawn>,
-    refused: Vec<(Style, Box<[u8]>)>,
+    refused: Vec<(Style, u64, Box<[u8]>)>,
     combined: Vec<Combined>,
     stored: Vec<Stored>,
 }
@@ -400,19 +411,24 @@ fn redrawn(
     style: Style,
     fonts: &OnceCell<Fonts>,
 ) -> Result<Option<&'static [u8]>, NotIconMovie> {
+    // Read before drawing: keys bound while it draws make it stale at once,
+    // and the next load draws it again.
+    let generation = keyed_generation(style);
     let drawn_before = |kept: &Kept| {
         kept.drawn
             .iter()
-            .find(|drawn| drawn.style == style && *drawn.original == *original)
+            .find(|drawn| drawn.style == style && drawn.generation == generation && *drawn.original == *original)
             .map(|drawn| drawn.redrawn)
     };
     let refused_before = |kept: &Kept| {
-        kept.refused
-            .iter()
-            .any(|(refused, movie)| *refused == style && **movie == *original)
+        kept.refused.iter().any(|(refused, refused_generation, movie)| {
+            *refused == style && *refused_generation == generation && **movie == *original
+        })
     };
     {
-        let kept = kept();
+        let mut kept = kept();
+        kept.drawn.retain(|drawn| drawn.generation == keyed_generation(drawn.style));
+        kept.refused.retain(|(style, refused_generation, _)| *refused_generation == keyed_generation(*style));
         if let Some(redrawn) = drawn_before(&kept) {
             return Ok(Some(redrawn));
         }
@@ -437,6 +453,7 @@ fn redrawn(
             kept.drawn.push(Drawn {
                 original: original.into(),
                 style,
+                generation,
                 redrawn,
             });
             drop(kept);
@@ -458,7 +475,7 @@ fn redrawn(
     };
     let mut kept = kept();
     if kept.refused.len() < MOST_DRAWN && !refused_before(&kept) {
-        kept.refused.push((style, original.into()));
+        kept.refused.push((style, generation, original.into()));
     }
     drop(kept);
     warn_once(warning);
@@ -477,14 +494,17 @@ fn combined(
     driving: &OnceCell<Option<Vec<u8>>>,
     fonts: &OnceCell<Fonts>,
 ) -> &'static [u8] {
+    // Every combined copy carries the key caps, so every one names keys.
+    let generation = super::keys_generation();
     let made_before = |kept: &Kept| {
         kept.combined
             .iter()
-            .find(|made| made.base == base && *made.original == *original)
+            .find(|made| made.base == base && made.generation == generation && *made.original == *original)
             .map(|made| made.movie)
     };
     {
-        let kept = kept();
+        let mut kept = kept();
+        kept.combined.retain(|made| made.generation == generation);
         if let Some(movie) = made_before(&kept) {
             return movie;
         }
@@ -495,13 +515,13 @@ fn combined(
     // Prepare the five extra driving caps once, shared by the combined
     // movies. On a cache hit no font is opened and no movie is redrawn.
     let driving = driving.get_or_init(|| {
-        let bound = super::DRIVING_KEYS.get()?;
+        let bound = super::driving_keys()?;
         if !looks.iter().any(|(style, _)| *style == Some(Style::KeyCaps)) {
             return None;
         }
         let glyph = |character| fonts.get_or_init(Fonts::open).glyph(character);
         super::draw_key_caps(original, &glyph, &|controls| {
-            super::labels_for(Some(bound), controls)
+            super::labels_for(Some(&bound), controls)
         }).ok()
     });
     let (movie, exported) = match with_alternates(base_movie, looks, driving.as_deref()) {
@@ -519,6 +539,7 @@ fn combined(
     kept.combined.push(Combined {
         original: original.into(),
         base,
+        generation,
         movie,
     });
     drop(kept);
@@ -540,33 +561,13 @@ fn combined(
 unsafe fn keep(memory: &InMemory) {
     // SAFETY: forwarded from the caller.
     let original = unsafe { copy_of(memory) };
-    let fonts = OnceCell::new();
-    let mut served: Vec<(Option<Style>, &'static [u8])> = Vec::new();
-    if let Some(original) = &original {
-        let mut redrawn: Vec<(Style, &'static [u8])> = Vec::new();
-        for &style in styles() {
-            match self::redrawn(original, style, &fonts) {
-                Ok(Some(copy)) => redrawn.push((style, copy)),
-                Ok(None) => {}
-                // No other style makes it the icon movie.
-                Err(NotIconMovie) => break,
-            }
-        }
-        if !redrawn.is_empty() {
-            let own: &'static [u8] = own_movie(original);
-            let mut looks: Vec<(Option<Style>, &'static [u8])> = vec![(None, own)];
-            looks.extend(redrawn.iter().map(|&(style, movie)| (Some(style), movie)));
-            let driving = OnceCell::new();
-            for &(base, base_movie) in &looks {
-                served.push((base, combined(original, base, base_movie, &looks, &driving, &fonts)));
-            }
-        }
-    }
+    let generation = super::keys_generation();
+    let copies = original.as_deref().and_then(served_copies);
     let mut kept = kept();
     kept.stored.retain(|stored| stored.tag != memory.tag);
-    if served.is_empty() {
+    let Some((original, served)) = copies else {
         return;
-    }
+    };
     if kept.stored.len() >= MOST_STORED {
         kept.stored.remove(0);
     }
@@ -574,8 +575,47 @@ unsafe fn keep(memory: &InMemory) {
         tag: memory.tag.to_owned(),
         address: memory.address,
         len: memory.len,
+        original,
+        generation,
         served,
     });
+}
+
+/// The key generation a movie redrawn in `style` names: the current one for
+/// key caps, none (0) for the others.
+fn keyed_generation(style: Style) -> u64 {
+    match style {
+        Style::KeyCaps => super::keys_generation(),
+        Style::PlayStation => 0,
+    }
+}
+
+/// The copies to serve of the icon movie `original`, one per look of its own
+/// icon classes, with the title's own movie kept for good; `None` when it is
+/// not the icon movie or no look could be drawn.
+fn served_copies(original: &[u8]) -> Option<(&'static [u8], Vec<(Option<Style>, &'static [u8])>)> {
+    let fonts = OnceCell::new();
+    let mut redrawn: Vec<(Style, &'static [u8])> = Vec::new();
+    for &style in styles() {
+        match self::redrawn(original, style, &fonts) {
+            Ok(Some(copy)) => redrawn.push((style, copy)),
+            Ok(None) => {}
+            // No other style makes it the icon movie.
+            Err(NotIconMovie) => break,
+        }
+    }
+    if redrawn.is_empty() {
+        return None;
+    }
+    let own: &'static [u8] = own_movie(original);
+    let mut looks: Vec<(Option<Style>, &'static [u8])> = vec![(None, own)];
+    looks.extend(redrawn.iter().map(|&(style, movie)| (Some(style), movie)));
+    let driving = OnceCell::new();
+    let served = looks
+        .iter()
+        .map(|&(base, base_movie)| (base, combined(original, base, base_movie, &looks, &driving, &fonts)))
+        .collect();
+    Some((own, served))
 }
 
 /// The title's own icon movie, kept for as long as it runs: once for each
@@ -595,14 +635,37 @@ fn own_movie(original: &[u8]) -> &'static [u8] {
 
 /// The copies served of the movie the store keeps at `memory`, one per look
 /// of its own icon classes.
+///
+/// Copies drawn under an older key generation are drawn again first, from
+/// the title's own movie kept with them, so a movie loaded after a
+/// rebinding shows the keys bound now.
 fn served(memory: &InMemory) -> Option<Vec<(Option<Style>, &'static [u8])>> {
-    kept()
-        .stored
-        .iter()
-        .find(|stored| {
-            stored.tag == memory.tag && stored.address == memory.address && stored.len == memory.len
-        })
-        .map(|stored| stored.served.clone())
+    let same = |stored: &Stored| {
+        stored.tag == memory.tag && stored.address == memory.address && stored.len == memory.len
+    };
+    let generation = super::keys_generation();
+    let original = {
+        let kept = kept();
+        let stored = kept.stored.iter().find(|stored| same(stored))?;
+        if stored.generation == generation {
+            return Some(stored.served.clone());
+        }
+        stored.original
+    };
+    // Drawn outside the lock, as at the hand-over.
+    let redrawn = served_copies(original).map(|(_, served)| served);
+    let mut kept = kept();
+    let stored = kept.stored.iter_mut().find(|stored| same(stored))?;
+    // Not drawn: keep the copies served before, and do not try again for
+    // these keys on every load.
+    stored.generation = generation;
+    if let Some(served) = redrawn {
+        stored.served = served.clone();
+        drop(kept);
+        tracing::info!("prompts: key caps drawn again for the keys bound now");
+        return Some(served);
+    }
+    Some(stored.served.clone())
 }
 
 /// Answers a movie that loads the icon movie by name with our copy whose

@@ -1269,6 +1269,10 @@ impl LiveStore {
         crate::mouselook::set_invert_y(b.aim.invert_y);
         crate::vehicle::set_keyboard_driving(b.vehicle.keyboard_driving);
         crate::vehicle::set_auto_center_mode(b.vehicle.auto_center);
+        // Prompts drawn from here on name the keys bound now.
+        if push_prompt_keys(&b) {
+            tracing::info!("mouse and keyboard: prompts will show the new keys from the next load of their icons");
+        }
         *snapshot = Arc::new(b);
         CONFIG_REV.fetch_add(1, Release);
     }
@@ -1403,6 +1407,12 @@ pub fn bound_keys() -> Vec<(larp_core::pad::PadControl, Vec<u8>)> {
     };
     larp_game::prompts::use_driving_keys(driving_keys_of(&b));
     bound_keys_of(&b)
+}
+
+/// Hands the prompts the keys `b` binds; whether they changed.
+fn push_prompt_keys(b: &Bindings) -> bool {
+    let driving = larp_game::prompts::use_driving_keys(driving_keys_of(b));
+    larp_game::prompts::use_bound_keys(bound_keys_of(b)) | driving
 }
 
 fn driving_caps(b: &Bindings, seat: Seat, layout: PadLayout) -> larp_game::prompts::KeyCapLayout {

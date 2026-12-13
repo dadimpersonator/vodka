@@ -7,12 +7,14 @@
 //! gamepad binds to the icon's control. [`playstation`] redraws the letters
 //! of the buttons as a PlayStation pad's symbols. [`hook`] hands the redrawn
 //! movie to the title. The movie is recognised by its structure, and nothing
-//! of it is kept here. Prompts do not follow rebinding; they follow a device
-//! change only from the next load of the icon movie (`hook::Pick`), and the
-//! title's animated prompts keep their own pictures.
+//! of it is kept here. Prompts follow rebinding ([`use_bound_keys`]) from the
+//! next load of the icon movie: key caps on screen keep the keys they were
+//! drawn with until then. They follow a device change only from the next
+//! load too (`hook::Pick`), and the title's animated prompts keep their own
+//! pictures.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use larp_core::pad::{
@@ -246,24 +248,77 @@ pub fn use_printed_letters(printed: [u8; 26]) -> bool {
     PRINTED.set(printed).is_ok()
 }
 
-/// The keys F1's MOUSE AND KEYBOARD binds to each control (`bindings.ini`),
-/// when it is on: the prompts show those in place of the stand-in pad's.
-static BOUND_KEYS: OnceLock<Vec<(PadControl, Vec<u8>)>> = OnceLock::new();
+/// Each control's keys, first choice first.
+pub type ControlKeys = Vec<(PadControl, Vec<u8>)>;
+
+/// The keys the prompts name: `bound`, what F1's MOUSE AND KEYBOARD binds to
+/// each control (`bindings.ini`), when it is on, shown in place of the
+/// stand-in pad's; `driving`, the extra driving caps. Both follow the file
+/// as it is saved, so they can change while the title runs.
+struct PromptKeys {
+    bound: Option<Arc<ControlKeys>>,
+    driving: Option<Arc<ControlKeys>>,
+}
+
+static PROMPT_KEYS: Mutex<PromptKeys> = Mutex::new(PromptKeys { bound: None, driving: None });
+
+/// Bumped each time the keys the prompts name change: a key cap drawn
+/// under another generation names keys that are no longer bound.
+static KEYS_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+fn prompt_keys() -> std::sync::MutexGuard<'static, PromptKeys> {
+    PROMPT_KEYS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Puts `keys` in `slot`; whether they differ from what it held.
+fn replaced(slot: &mut Option<Arc<ControlKeys>>, keys: ControlKeys) -> bool {
+    if slot.as_deref() == Some(&keys) {
+        return false;
+    }
+    *slot = Some(Arc::new(keys));
+    true
+}
+
+/// Replaces one of the key sets with `keys`; whether it changed (the
+/// generation then moves on).
+fn replace_keys(slot: impl FnOnce(&mut PromptKeys) -> &mut Option<Arc<ControlKeys>>, keys: ControlKeys) -> bool {
+    let mut all = prompt_keys();
+    let changed = replaced(slot(&mut all), keys);
+    if changed {
+        KEYS_GENERATION.fetch_add(1, Ordering::AcqRel);
+    }
+    changed
+}
+
+/// The generation of the keys the prompts name now.
+#[cfg_attr(not(windows), expect(dead_code, reason = "only the Windows hook redraws the movie"))]
+pub(crate) fn keys_generation() -> u64 {
+    KEYS_GENERATION.load(Ordering::Acquire)
+}
+
+fn bound_keys() -> Option<Arc<ControlKeys>> {
+    prompt_keys().bound.clone()
+}
+
+#[cfg_attr(not(windows), expect(dead_code, reason = "only the Windows hook redraws the movie"))]
+pub(crate) fn driving_keys() -> Option<Arc<ControlKeys>> {
+    prompt_keys().driving.clone()
+}
 
 /// Has the prompts show `keys` (each control's keys, first choice first)
-/// instead of the stand-in pad's. Called before the hook is placed; `false`
-/// when keys were given already. A control that none of its keys can name
-/// (bound to the mouse wheel, or not at all: the right stick is the mouse)
-/// keeps its gamepad picture.
-pub fn use_bound_keys(keys: Vec<(PadControl, Vec<u8>)>) -> bool {
-    BOUND_KEYS.set(keys).is_ok()
+/// instead of the stand-in pad's; called at start and again whenever the
+/// bindings change. `true` when the keys differ from those shown before:
+/// the icon movie is then drawn again the next time the title loads it. A
+/// control that none of its keys can name (bound to the mouse wheel, or not
+/// at all: the right stick is the mouse) keeps its gamepad picture.
+pub fn use_bound_keys(keys: ControlKeys) -> bool {
+    replace_keys(|all| &mut all.bound, keys)
 }
 
 // Keep controller pictures and menu bindings independent of gameplay. The
 // title caches icons, so swap the *keyboard child* of a live icon, never the
 // icon class itself. One nibble per physical pad source holds the inverse
 // mapping into the movie's prebuilt labels. Zero selects the usual key cap.
-static DRIVING_KEYS: OnceLock<Vec<(PadControl, Vec<u8>)>> = OnceLock::new();
 static KEY_CAPS: AtomicU64 = AtomicU64::new(0);
 // Title icon numbers in 0x3000..0x300f source order.
 const PAD_ICONS: [u32; 16] = [4, 7, 5, 6, 33, 31, 30, 32, 34, 35, 16, 36, 37, 25, 39, 38];
@@ -283,8 +338,9 @@ const DRIVE_LOOK: usize = FOOT_LOOK + FOOT_SOURCES.len() - 1;
 const LITERAL_LOOK: usize = DRIVE_LOOK + DRIVE_SOURCES.len();
 const _: () = assert!(FOOT_SOURCES[FOOT_SOURCES.len() - 1] == DRIVE_SOURCES[0] && LITERAL_LOOK - 2 <= 15);
 
-pub fn use_driving_keys(keys: Vec<(PadControl, Vec<u8>)>) {
-    let _ = DRIVING_KEYS.set(keys);
+/// The driving caps' keys, as [`use_bound_keys`] takes the others.
+pub fn use_driving_keys(keys: ControlKeys) -> bool {
+    replace_keys(|all| &mut all.driving, keys)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -369,7 +425,7 @@ impl KeyCapLayout {
 }
 
 fn input_labels(controls: &[PadControl]) -> Option<Vec<&'static str>> {
-    labels_for(BOUND_KEYS.get().map(Vec::as_slice), controls)
+    labels_for(bound_keys().as_deref().map(Vec::as_slice), controls)
 }
 
 /// [`input_labels`] with the bound keys given: with them, a control shows
@@ -1610,6 +1666,17 @@ mod tests {
         assert_eq!(key_label(b'Q'), Some("Q"));
         assert_eq!(key_label(0x70), Some("F1"));
         assert_eq!(key_label(0xFF), None);
+    }
+
+    #[test]
+    fn rebinding_replaces_the_keys_only_when_they_change() {
+        use super::{labels_for, replaced};
+        let mut slot = None;
+        assert!(replaced(&mut slot, vec![(PadControl::Y, vec![b'F'])]));
+        assert!(!replaced(&mut slot, vec![(PadControl::Y, vec![b'F'])]), "the same keys draw nothing again");
+        assert!(replaced(&mut slot, vec![(PadControl::Y, vec![b'E', b'F'])]));
+        let shown = labels_for(slot.as_deref().map(Vec::as_slice), &[PadControl::Y]);
+        assert_eq!(shown, Some(vec!["E"]), "the prompt names the first key bound now");
     }
 
     #[test]
