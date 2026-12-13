@@ -23,6 +23,7 @@
 //! camera's auto-centre.
 
 use std::cell::RefCell;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use larp_loader::callhook::{self, Regs};
@@ -1059,8 +1060,8 @@ thread_local! {
 
 use crate::modules::gameinput::menumouse::{self as mm, UiMode};
 
-/// What the mouse is for now: the map, a menu, or the world (also with F10
-/// open, or without the hooks).
+/// What the mouse is for now: the map, a menu, the phone, or the world
+/// (also with F10 open, or without the hooks).
 pub fn ui_mode() -> UiMode {
     if !MENUS_ON.load(Ordering::Relaxed) || crate::modules::gameinput::f10_open() {
         return UiMode::None;
@@ -1068,7 +1069,102 @@ pub fn ui_mode() -> UiMode {
     if map_active() {
         return UiMode::Map;
     }
-    if menu_or_paused().is_some() { UiMode::Menu } else { UiMode::None }
+    if menu_or_paused().is_some() {
+        return UiMode::Menu;
+    }
+    if phone_active() { UiMode::Phone } else { UiMode::None }
+}
+
+// ---- The phone ----
+
+/// HUD components that may be the phone, by name (`joaat`). The build's
+/// names are not known for certain: the first one the HUD has and shows is
+/// taken. `LARP_PHONE_HUD` (names or `0x` hashes, comma-separated) replaces
+/// the list; `LARP_HUD_DISCOVERY=1` logs the components that appear and go
+/// in the world, to find the phone's.
+const PHONE_HUD_NAMES: [&str; 12] = [
+    "cellphone",
+    "cell_phone",
+    "phone",
+    "smartphone",
+    "mobile_phone",
+    "phone_menu",
+    "cellphone_menu",
+    "hud_cellphone",
+    "hud_cell_phone",
+    "hud_phone",
+    "hud_smartphone",
+    "hud_mobile_phone",
+];
+
+/// The phone's candidate component hashes.
+fn phone_hashes() -> &'static [u32] {
+    static HASHES: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
+    HASHES.get_or_init(|| {
+        let custom = std::env::var("LARP_PHONE_HUD").ok().map(|list| parse_hud_names(&list)).filter(|h| !h.is_empty());
+        let hashes = custom.unwrap_or_else(|| PHONE_HUD_NAMES.iter().map(|n| crate::native_actions::joaat(n)).collect());
+        tracing::info!(hashes = ?hashes.iter().map(|h| format!("{h:#010x}")).collect::<Vec<_>>(), "menu mouse: phone HUD candidates");
+        hashes
+    })
+}
+
+/// Component names or `0x` hashes, comma-separated, as hashes.
+fn parse_hud_names(list: &str) -> Vec<u32> {
+    list.split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| match name.strip_prefix("0x").or_else(|| name.strip_prefix("0X")) {
+            Some(hex) => u32::from_str_radix(hex, 16).unwrap_or_else(|_| crate::native_actions::joaat(name)),
+            None => crate::native_actions::joaat(name),
+        })
+        .collect()
+}
+
+/// The phone shows, in the world (no menu, pause or map).
+pub fn phone_active() -> bool {
+    let base = BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return false;
+    }
+    // SAFETY: `BASE` is set only for the image of [`BUILD`].
+    unsafe {
+        let Some((entries, count)) = hud_table(base) else { return false };
+        if hud_discovery() {
+            log_hud_changes(base, entries, count);
+        }
+        phone_hashes().iter().any(|&hash| hud_comp_visible(base, entries, count, hash))
+    }
+}
+
+fn hud_discovery() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_HUD_DISCOVERY").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// Logs the HUD components that appeared or went since the last call, to
+/// find the phone's (`LARP_HUD_DISCOVERY=1`).
+///
+/// # Safety
+/// `entries` points at `count` entries of the live table of `base`'s HUD.
+unsafe fn log_hud_changes(base: usize, entries: u64, count: usize) {
+    static SHOWN: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+    let shown: Vec<u32> = (0..count)
+        .map(|i| {
+            // SAFETY: inside the table (the caller).
+            unsafe { ((entries + (i * 16) as u64) as *const u32).read_unaligned() }
+        })
+        // SAFETY: as above.
+        .filter(|&hash| unsafe { hud_comp_visible(base, entries, count, hash) })
+        .collect();
+    let mut last = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if *last == shown {
+        return;
+    }
+    let hex = |hashes: Vec<&u32>| hashes.into_iter().map(|h| format!("{h:#010x}")).collect::<Vec<_>>();
+    let appeared = hex(shown.iter().filter(|h| !last.contains(h)).collect());
+    let went = hex(last.iter().filter(|h| !shown.contains(h)).collect());
+    tracing::info!(?appeared, ?went, "menu mouse: HUD components changed (set LARP_PHONE_HUD to the phone's)");
+    *last = shown;
 }
 
 /// The wheel zooms the map about the cursor (else the triggers zoom it).
@@ -1655,7 +1751,7 @@ unsafe fn walk_focus(
 /// The title's screens take their focus (`0x1422bf310`, `ecx` the count,
 /// `rdx` the screens): first, what the cursor moved onto is selected.
 unsafe extern "C" fn ui_screens_before(regs: *mut Regs) {
-    if ui_mode() != UiMode::Menu {
+    if !matches!(ui_mode(), UiMode::Menu | UiMode::Phone) {
         return;
     }
     let Some([nx, ny]) = mm::take_hover_if_moved() else { return };
@@ -1694,7 +1790,15 @@ unsafe extern "C" fn ui_screens_before(regs: *mut Regs) {
                 };
                 walk_focus(base, kind == 1, obj, obj, px, py, 0, &mut best);
             }
-            let Some((_, hover)) = best else { return };
+            let Some((_, hover)) = best else {
+                mm::note_pointer_target(0);
+                return;
+            };
+            // What the pointer selected, for the phone's double click.
+            mm::note_pointer_target(match hover {
+                Hover::Widget { widget, .. } => widget,
+                Hover::ListItem { list, id0, .. } => (list ^ (u64::from(id0 as u32) << 48)) | 1,
+            });
             let set_target = |mgr: bool, root: u64, widget: u64| {
                 let (at, how) = if mgr { (FWUI_MGR_SET_TARGET, 2) } else { (FWUI_CTRL_SET_TARGET, 3) };
                 let f: unsafe extern "C" fn(u64, *const HitTarget, u32) = std::mem::transmute(base + at);

@@ -1970,7 +1970,8 @@ fn eval_pad(
     mouse_stick: [f32; 2],
     gameplay_controls: GameplayControls,
 ) -> PadState {
-    let in_world = ui == UiMode::None;
+    // The phone keeps the world's controls; only the mouse is its pointer.
+    let in_world = matches!(ui, UiMode::None | UiMode::Phone);
     // Flight axes and gear remain available during Quick Navigation. Only
     // yaw and the Space override yield to the overlay.
     let flying = in_world && seat == Seat::AircraftPilot;
@@ -2291,8 +2292,11 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<Sample> {
     // holding `RightStickMouse` (`Alt`), or during a locked-camera minigame
     // (hotwiring / lockpicking / fishing), the mouse drives a positional 360°
     // virtual right stick that holds its exact angle steady when you stop moving.
-    let in_world = ui == UiMode::None && crate::mouselook::menu_or_paused().is_none();
-    let native_eligible = crate::mouselook::installed() && in_world && !unlocked;
+    // The phone keeps the world's controls, but the mouse is its pointer:
+    // not captured, never a stick.
+    let in_world = matches!(ui, UiMode::None | UiMode::Phone) && crate::mouselook::menu_or_paused().is_none();
+    let mouse_world = in_world && ui == UiMode::None;
+    let native_eligible = crate::mouselook::installed() && mouse_world && !unlocked;
     crate::mouselook::set_captured(hwnd, native_eligible);
     let radial_wheel = crate::mouselook::radial_wheel_active();
     let rs_mouse = native_eligible && rs_mouse_held;
@@ -2301,7 +2305,7 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<Sample> {
     let actual_seat = if in_world { crate::vehicle::seat() } else { Seat::None };
     let context = crate::native_actions::right_stick_context(|| actual_seat);
     let aiming = b.axes[0].iter().copied().any(&held);
-    let camera_locked = in_world && !unlocked && !radial_wheel
+    let camera_locked = mouse_world && !unlocked && !radial_wheel
         && (context == StickContext::Minigame
             || (actual_seat == Seat::None && !aiming && !true_cinematic
                 && (context == StickContext::Inferred
@@ -2368,7 +2372,7 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<Sample> {
     let driving = matches!(seat, Seat::Driver | Seat::BoatDriver);
     let cinematic = driving && any_cinematic;
     let (sprint_buttons, sprint_tap_release) =
-        lock_sprint().sample(b, held, ui == UiMode::None && !driving && seat != Seat::AircraftPilot, now);
+        lock_sprint().sample(b, held, matches!(ui, UiMode::None | UiMode::Phone) && !driving && seat != Seat::AircraftPilot, now);
 
     let quick_nav = b.buttons.iter().any(|&(vk, bit)| bit == DOWN && vk != 0 && held(vk));
     let gameplay = in_world && !radial_wheel && !quick_nav
@@ -2419,6 +2423,11 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<Sample> {
         m.stick,
         gameplay_controls,
     );
+    // Keys that move the phone's selection take it from the pointer: a
+    // double click then confirms nothing until the pointer selects again.
+    if ui == UiMode::Phone && pad.buttons & !ui_pad.buttons & (UP | DOWN | LEFT | RIGHT) != 0 {
+        super::menumouse::forget_pointer_target();
+    }
     Some(m.triggers.finish(pad, on_foot && !unlocked))
 }
 

@@ -144,6 +144,10 @@ Use the top row of number keys. Release the number to keep that pressure, then r
 
 While piloting, **E** yaws right, so use **F** to leave an aircraft.
 
+**Key-cap prompts follow your bindings** — When you save `bindings.ini` or change a key in **F10 → Controls**, prompts show the new keys from the next time the game loads its prompt icons, such as after a loading screen. Prompts already on screen keep the old keys until then.
+
+**Phone pointer** — With `MenuMouse = 1`, the cursor appears while the phone is open, so you can point at the text or contact you want. A single click selects it. Double-click to confirm, which works only on an item the pointer selected: if keys or a controller move the selection, double-clicking does nothing until you point again. The wheel scrolls and right-click goes back. Keyboard controls keep working while the phone is open. VODKA finds the phone by its HUD component name, which isn't confirmed for every build. If the cursor doesn't appear, set `LARP_HUD_DISCOVERY=1`, open and close the phone, and look in the log for `HUD components changed`. Then set `LARP_PHONE_HUD` to the hash that appeared, for example `LARP_PHONE_HUD=0x1234abcd`.
+
 - **Live hotkeys:** `F5` Force On-Foot toggle · `F6` cursor lock/unlock · `F7` First-Person View · `F8` cycle vehicle camera auto-center (`auto` 1.5 s / `off` / `on`) · `[` / `]` live AimSensitivity · `F9` performance HUD · `F10` settings & live Controls · `Alt+Enter` borderless fullscreen toggle.
 
 ### Post-Processing & Screen Effects

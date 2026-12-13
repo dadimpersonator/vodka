@@ -8,6 +8,10 @@
 //! zooms about the cursor, a left click (no drag) is A (a waypoint), right
 //! click B, a middle click X.
 //!
+//! On the phone the cursor points the same way, but a click only selects:
+//! a double click on what the pointer selected confirms it (A), and only
+//! while nothing else (keys, a pad) has moved the selection since.
+//!
 //! The window's thread feeds it (`window_message`), the poll takes the pad
 //! it makes (`pad`), the title's map and menu threads take the cursor, drag
 //! and zoom (`mouselook`).
@@ -29,6 +33,8 @@ pub enum UiMode {
     None,
     Menu,
     Map,
+    /// The phone, in the world: pointing selects, a double click confirms.
+    Phone,
 }
 
 /// Drag past this (squared pixels) before the map pans.
@@ -59,6 +65,50 @@ static HOVER_TAKEN: AtomicU64 = AtomicU64::new(0);
 static MAP_CURSOR_ACTIVE: AtomicBool = AtomicBool::new(false);
 static ZOOM_WHEEL: AtomicI32 = AtomicI32::new(0);
 static DRAG: Mutex<Option<DragStep>> = Mutex::new(None);
+/// What the pointer selected last (an identity the screens' hook gives),
+/// 0 when nothing, or when keys or a pad moved the selection since.
+static POINTER_TARGET: AtomicU64 = AtomicU64::new(0);
+
+/// The screens' hook selected `target` under the pointer (0: nothing there).
+pub fn note_pointer_target(target: u64) {
+    POINTER_TARGET.store(target, Ordering::Relaxed);
+}
+
+/// Keys or a pad moved the selection: what the pointer selected is not
+/// selected any more, so a double click confirms nothing.
+pub(crate) fn forget_pointer_target() {
+    POINTER_TARGET.store(0, Ordering::Relaxed);
+}
+
+/// A click on the phone: where, when, and what the pointer had selected.
+#[derive(Clone, Copy, Debug)]
+struct Click {
+    at: (i32, i32),
+    when: Instant,
+    target: u64,
+}
+
+/// Whether `second` completes a double click begun by `first`: soon enough,
+/// near enough, and on what the pointer selected (`target`, nonzero). The
+/// first click may have come before its selection did (`first.target` 0).
+fn double_click(first: Click, second: Click, within: Duration, slack: (i32, i32)) -> bool {
+    second.when.duration_since(first.when) <= within
+        && (second.at.0 - first.at.0).abs() <= slack.0
+        && (second.at.1 - first.at.1).abs() <= slack.1
+        && second.target != 0
+        && (first.target == 0 || first.target == second.target)
+}
+
+/// The system's double-click time and the slack each way, in pixels.
+fn double_click_limits() -> (Duration, (i32, i32)) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
+    // SAFETY: plain Win32 queries.
+    let (ms, cx, cy) = unsafe {
+        (GetDoubleClickTime(), wm::GetSystemMetrics(wm::SM_CXDOUBLECLK), wm::GetSystemMetrics(wm::SM_CYDOUBLECLK))
+    };
+    let ms = if ms == 0 { 500 } else { ms };
+    (Duration::from_millis(u64::from(ms)), ((cx / 2).max(2), (cy / 2).max(2)))
+}
 
 fn lock<T>(m: &'static Mutex<T>) -> MutexGuard<'static, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -102,6 +152,7 @@ fn clear_map_inputs() {
 /// Real host gamepad input arrived: yield the map cursor back to the controller
 /// immediately so a resting Windows cursor never blocks gamepad map navigation.
 pub(crate) fn on_pad_activity() {
+    forget_pointer_target();
     let was_cursor = MAP_CURSOR_ACTIVE.swap(false, Ordering::Relaxed);
     let had_wheel = ZOOM_WHEEL.swap(0, Ordering::Relaxed) != 0;
     if !was_cursor && !had_wheel {
@@ -164,6 +215,8 @@ struct Ui {
     /// The wheel's press: up or down, and since when; then a gap until.
     wheel_now: Option<(bool, Instant)>,
     wheel_free_at: Option<Instant>,
+    /// The phone's last click, while it may begin a double click.
+    last_click: Option<Click>,
 }
 
 static UI: Mutex<Ui> = Mutex::new(Ui {
@@ -179,6 +232,7 @@ static UI: Mutex<Ui> = Mutex::new(Ui {
     wheel_rest: 0,
     wheel_now: None,
     wheel_free_at: None,
+    last_click: None,
 });
 
 impl Ui {
@@ -299,6 +353,15 @@ pub(super) fn window_message(mode: UiMode, hwnd: *mut std::ffi::c_void, message:
             if map {
                 ui.last_xy = Some(at);
                 set_map_cursor_active(true);
+            } else if mode == UiMode::Phone {
+                // Select what is under the pointer now, moved or not.
+                HOVER_SEQ.fetch_add(1, Ordering::AcqRel);
+                let click = Click { at, when: Instant::now(), target: POINTER_TARGET.load(Ordering::Relaxed) };
+                let (within, slack) = double_click_limits();
+                match ui.last_click.take() {
+                    Some(first) if double_click(first, click, within, slack) => ui.pulse(A),
+                    _ => ui.last_click = Some(click),
+                }
             } else {
                 ui.pulse(A);
             }
@@ -411,7 +474,7 @@ pub(super) fn pad(mode: UiMode, buttons_held: u32) -> PadState {
     let mut pad = PadState { buttons, ..Default::default() };
     if let Some((up, _)) = ui.wheel_now {
         match mode {
-            UiMode::Menu => pad.buttons |= if up { UP } else { DOWN },
+            UiMode::Menu | UiMode::Phone => pad.buttons |= if up { UP } else { DOWN },
             // The map without the zoom hook: the triggers zoom.
             _ => {
                 if up {
@@ -428,6 +491,20 @@ pub(super) fn pad(mode: UiMode, buttons_held: u32) -> PadState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_double_click_confirms_only_what_the_pointer_selected() {
+        let t0 = Instant::now();
+        let click = |ms: u64, at: (i32, i32), target: u64| Click { at, when: t0 + Duration::from_millis(ms), target };
+        let (within, slack) = (Duration::from_millis(500), (2, 2));
+        let dbl = |a, b| double_click(a, b, within, slack);
+        assert!(dbl(click(0, (10, 10), 7), click(200, (11, 10), 7)), "two quick clicks on the pointer's pick");
+        assert!(dbl(click(0, (10, 10), 0), click(200, (10, 10), 7)), "the first click made the selection");
+        assert!(!dbl(click(0, (10, 10), 0), click(200, (10, 10), 0)), "nothing the pointer selected: keys moved it");
+        assert!(!dbl(click(0, (10, 10), 7), click(200, (10, 10), 8)), "a different item between the clicks");
+        assert!(!dbl(click(0, (10, 10), 7), click(600, (10, 10), 7)), "too slow");
+        assert!(!dbl(click(0, (10, 10), 7), click(200, (20, 10), 7)), "too far");
+    }
 
     #[test]
     fn presses_and_the_wheel_wait_out_the_pipeline_hold_but_releases_do_not() {
