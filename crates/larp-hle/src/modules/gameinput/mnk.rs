@@ -2761,6 +2761,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fortnite_preset_parses_with_e_for_vehicles_and_interact_and_m_for_the_map() {
+        let text = include_str!("../../../../../presets/bindings-fortnite.ini");
+        let b = parse(text).expect("presets/bindings-fortnite.ini must parse");
+        let keys_of = |bit: u32| -> Vec<u8> { b.buttons.iter().filter(|&&(_, bt)| bt == bit).map(|&(vk, _)| vk).collect() };
+        assert_eq!(keys_of(Y), vec![b'E', b'F']);
+        assert_eq!(keys_of(RIGHT)[..2], [b'E', b'F']);
+        assert_eq!(keys_of(VIEW), vec![b'M']);
+        assert_eq!(keys_of(X), vec![0x20]);
+        assert_eq!(keys_of(RIGHT_STICK), vec![b'C']);
+        // Every setting the defaults carry is still present.
+        for line in DEFAULT_BINDINGS_INI.lines().filter(|l| l.contains('=') && !l.starts_with('#')) {
+            let key = line.split('=').next().unwrap().trim();
+            assert!(
+                text.lines().any(|l| l.split('=').next().is_some_and(|k| k.trim() == key)),
+                "the preset lost {key}"
+            );
+        }
+    }
+
+    #[test]
     fn old_single_key_lists_keep_the_rest_of_the_map_active() {
         let file = "Headlights = H, J\nHandbrake = Space, Tab\nA = Enter, Shift\nMoveUp = W\nFocus = Z, X";
         for live in [false, true] {

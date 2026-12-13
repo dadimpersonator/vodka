@@ -132,6 +132,18 @@ Use the top row of number keys. Release the number to keep that pressure, then r
 
 **Aircraft** — With keyboard driving enabled, pilots use **W/S** for throttle, **Shift/Ctrl** for pitch, **Q/E** for yaw and **G** for landing gear. Throttle follows the forward and back bindings. Choose two non-conflicting pitch keys under **Vehicles & Aircraft** to keep those keys on throttle. If either direction has no usable key, forward and back control pitch instead.
 
+**Fortnite-style controls** — `presets/bindings-fortnite.ini` in the source tree is a full `bindings.ini` with a Fortnite PC layout. Copy it over your `bindings.ini`; the game reloads it while you play. It changes these keys from the defaults:
+
+| Action | Default | Fortnite-style |
+| --- | --- | --- |
+| Jump (X) | **Space**, **X** | **Space** (X stays on shoulder swap) |
+| Enter / exit vehicle (Y) | **F** | **E**, **F** |
+| Interact (D-pad Right) | **E**, **Right** | **E**, **F**, **Right** |
+| Map / camera (View) | **V** | **M** |
+| Look behind (RS) | **C**, **Mouse3** | **C** |
+
+While piloting, **E** yaws right, so use **F** to leave an aircraft.
+
 - **Live hotkeys:** `F5` Force On-Foot toggle · `F6` cursor lock/unlock · `F7` First-Person View · `F8` cycle vehicle camera auto-center (`auto` 1.5 s / `off` / `on`) · `[` / `]` live AimSensitivity · `F9` performance HUD · `F10` settings & live Controls · `Alt+Enter` borderless fullscreen toggle.
 
 ### Post-Processing & Screen Effects
